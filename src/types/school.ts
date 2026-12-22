@@ -203,6 +203,29 @@ export interface StudentListQuery {
   sort_dir?: 'asc' | 'desc';
 }
 
+export type StudentPageSize = 10 | 25 | 50 | 100;
+
+export interface StudentPaginatedQuery extends StudentListQuery {
+  page?: number;
+  page_size?: StudentPageSize;
+}
+
+export interface StudentListSummary {
+  total: number;
+  activeCount: number;
+  withRegistry: number;
+  representedGrades: number;
+}
+
+export interface PaginatedStudentsResponse {
+  items: StudentRecord[];
+  total: number;
+  page: number;
+  page_size: StudentPageSize;
+  total_pages: number;
+  summary: StudentListSummary;
+}
+
 export interface DashboardGradeSummary {
   grade_id: number;
   grade_name: string;

@@ -1,8 +1,11 @@
 import crypto from 'crypto';
 import type {
   CreateStudentInput,
+  PaginatedStudentsResponse,
   StudentEnrollmentHistoryItem,
   StudentListQuery,
+  StudentPageSize,
+  StudentPaginatedQuery,
   StudentRecord,
   TransferStudentInput,
   UpdateStudentInput,
@@ -98,7 +101,26 @@ export function getStudentById(
   return row;
 }
 
-export function listStudents(db: SqliteDb, query: StudentListQuery = {}): StudentRecord[] {
+export const ALLOWED_STUDENT_PAGE_SIZES: readonly StudentPageSize[] = [10, 25, 50, 100];
+export const DEFAULT_STUDENT_PAGE_SIZE: StudentPageSize = 25;
+
+const STUDENT_FROM_SQL = `
+  FROM students st
+  JOIN student_enrollments se ON se.student_id = st.id
+  JOIN academic_years ay ON ay.id = se.academic_year_id
+  JOIN grades g ON g.id = se.grade_id
+  JOIN sections s ON s.id = se.section_id
+`;
+
+const STUDENT_SELECT_COLUMNS_SQL = `
+  SELECT st.id, st.student_uid, st.registry_number, st.full_name, st.birth_date,
+         st.phone, st.photo_data, st.photo_asset_id, st.status, st.created_at, st.updated_at,
+         se.id as enrollment_id, se.academic_year_id, ay.name as academic_year_name,
+         se.grade_id, g.name as grade_name, se.section_id, s.name as section_name,
+         se.enrollment_date
+`;
+
+function buildStudentListFilter(db: SqliteDb, query: StudentListQuery = {}) {
   const yearId = query.academic_year_id ?? getActiveAcademicYear(db).id;
 
   const conditions: string[] = ['se.academic_year_id = ?', 'se.is_current = 1'];
@@ -133,22 +155,99 @@ export function listStudents(db: SqliteDb, query: StudentListQuery = {}): Studen
   const sortCol = SORT_COLUMNS[query.sort_by ?? 'full_name'] ?? 'st.full_name';
   const sortDir = query.sort_dir === 'desc' ? 'DESC' : 'ASC';
 
+  return {
+    whereSql: conditions.join(' AND '),
+    params,
+    sortCol,
+    sortDir,
+  };
+}
+
+function normalizeStudentPageSize(raw?: number): StudentPageSize {
+  if (raw === 10 || raw === 25 || raw === 50 || raw === 100) {
+    return raw;
+  }
+  return DEFAULT_STUDENT_PAGE_SIZE;
+}
+
+export function listStudents(db: SqliteDb, query: StudentListQuery = {}): StudentRecord[] {
+  const { whereSql, params, sortCol, sortDir } = buildStudentListFilter(db, query);
+
   const sql = `
-    SELECT st.id, st.student_uid, st.registry_number, st.full_name, st.birth_date,
-           st.phone, st.photo_data, st.photo_asset_id, st.status, st.created_at, st.updated_at,
-           se.id as enrollment_id, se.academic_year_id, ay.name as academic_year_name,
-           se.grade_id, g.name as grade_name, se.section_id, s.name as section_name,
-           se.enrollment_date
-    FROM students st
-    JOIN student_enrollments se ON se.student_id = st.id
-    JOIN academic_years ay ON ay.id = se.academic_year_id
-    JOIN grades g ON g.id = se.grade_id
-    JOIN sections s ON s.id = se.section_id
-    WHERE ${conditions.join(' AND ')}
+    ${STUDENT_SELECT_COLUMNS_SQL}
+    ${STUDENT_FROM_SQL}
+    WHERE ${whereSql}
     ORDER BY ${sortCol} ${sortDir}, st.id DESC
   `;
 
   return db.prepare(sql).all(...params) as StudentRecord[];
+}
+
+export function listStudentsPaginated(
+  db: SqliteDb,
+  query: StudentPaginatedQuery = {}
+): PaginatedStudentsResponse {
+  const { whereSql, params, sortCol, sortDir } = buildStudentListFilter(db, query);
+
+  const aggRow = db
+    .prepare(
+      `
+      SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN st.status = 'active' THEN 1 ELSE 0 END), 0) AS active_count,
+        COALESCE(SUM(CASE WHEN st.registry_number IS NOT NULL AND TRIM(st.registry_number) != '' THEN 1 ELSE 0 END), 0) AS with_registry,
+        COUNT(DISTINCT se.grade_id) AS represented_grades
+      ${STUDENT_FROM_SQL}
+      WHERE ${whereSql}
+    `
+    )
+    .get(...params) as
+    | {
+        total: number;
+        active_count: number;
+        with_registry: number;
+        represented_grades: number;
+      }
+    | undefined;
+
+  const total = Number(aggRow?.total ?? 0);
+  const pageSize = normalizeStudentPageSize(query.page_size);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const requestedPage =
+    typeof query.page === 'number' && Number.isInteger(query.page) && query.page >= 1
+      ? query.page
+      : 1;
+  const safePage = Math.min(requestedPage, totalPages);
+  const offset = (safePage - 1) * pageSize;
+
+  const items =
+    total === 0
+      ? []
+      : (db
+          .prepare(
+            `
+            ${STUDENT_SELECT_COLUMNS_SQL}
+            ${STUDENT_FROM_SQL}
+            WHERE ${whereSql}
+            ORDER BY ${sortCol} ${sortDir}, st.id DESC
+            LIMIT ? OFFSET ?
+          `
+          )
+          .all(...params, pageSize, offset) as StudentRecord[]);
+
+  return {
+    items,
+    total,
+    page: safePage,
+    page_size: pageSize,
+    total_pages: totalPages,
+    summary: {
+      total,
+      activeCount: Number(aggRow?.active_count ?? 0),
+      withRegistry: Number(aggRow?.with_registry ?? 0),
+      representedGrades: Number(aggRow?.represented_grades ?? 0),
+    },
+  };
 }
 
 export function createStudent(db: SqliteDb, input: CreateStudentInput): StudentRecord {

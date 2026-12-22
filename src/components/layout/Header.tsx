@@ -40,26 +40,26 @@ export function Header({
   const todayFormatted = todayLongDate();
 
   return (
-    <header className="sticky top-0 z-30 h-14 sm:h-16 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
+    <header className="sticky top-0 z-30 md:static md:z-auto h-14 sm:h-16 shrink-0 border-b md:border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm md:mx-4 md:mr-5 lg:mx-6 md:mt-3 md:rounded-2xl md:shadow-[0_2px_12px_rgba(15,23,42,0.03)] px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
       <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="فتح القائمة الجانبية"
           aria-expanded={mobileMenuOpen}
-          className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shrink-0"
+          className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shrink-0"
         >
           <Menu className="w-5 h-5" />
         </button>
 
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <h1 className="hidden md:block text-base lg:text-lg font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap truncate font-display">
+          <h1 className="hidden xl:block text-base lg:text-lg font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap truncate font-display">
             نظام إدارة الغيابات المدرسية
           </h1>
-          <span className="hidden md:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
+          <span className="hidden xl:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
             /
           </span>
-          <span className="text-sm sm:text-base md:text-sm font-bold md:font-semibold text-slate-900 md:text-emerald-700 dark:text-slate-100 md:dark:text-emerald-400 whitespace-nowrap truncate">
+          <span className="text-sm sm:text-base xl:text-sm font-bold xl:font-semibold text-slate-900 xl:text-emerald-700 dark:text-slate-100 xl:dark:text-emerald-400 whitespace-nowrap truncate">
             {SECTION_TITLES[activeSection]}
           </span>
         </div>

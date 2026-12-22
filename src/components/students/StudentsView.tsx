@@ -2,6 +2,10 @@ import {
   ArrowDownUp,
   ArrowLeftRight,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Download,
   Edit3,
   FileSpreadsheet,
@@ -16,12 +20,14 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNumberDisplay } from '../../contexts/NumberDisplayContext';
 import { schoolService } from '../../services/schoolService';
 import type {
   AcademicYear,
   GradeWithSections,
+  StudentListSummary,
+  StudentPageSize,
   StudentRecord,
   StudentStatus,
 } from '../../types/school';
@@ -34,6 +40,11 @@ import { TransferStudentModal } from './TransferStudentModal';
 
 interface StudentsViewProps {
   students: StudentRecord[];
+  total: number;
+  page: number;
+  pageSize: StudentPageSize;
+  totalPages: number;
+  summary: StudentListSummary;
   grades: GradeWithSections[];
   academicYears: AcademicYear[];
   selectedYearId: number | null;
@@ -49,8 +60,38 @@ interface StudentsViewProps {
   onFilterSectionChange: (sectionId: number | null) => void;
   onFilterStatusChange: (status: StudentStatus | 'all') => void;
   onSortChange: (col: 'full_name' | 'registry_number' | 'grade_name' | 'enrollment_date') => void;
+  onPageChange: (page: number) => void;
+  onPageSizeChange: (pageSize: StudentPageSize) => void;
   onRefresh: () => Promise<void>;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
+}
+
+const PAGE_SIZE_OPTIONS: readonly StudentPageSize[] = [10, 25, 50, 100];
+
+type PageToken = number | 'ellipsis-start' | 'ellipsis-end';
+
+function buildPageNumbers(current: number, totalPages: number): PageToken[] {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, idx) => idx + 1);
+  }
+  const tokens: PageToken[] = [1];
+  const windowStart = Math.max(2, current - 1);
+  const windowEnd = Math.min(totalPages - 1, current + 1);
+
+  if (current <= 3) {
+    tokens.push(2, 3, 4, 'ellipsis-end');
+  } else if (current >= totalPages - 2) {
+    tokens.push('ellipsis-start', totalPages - 3, totalPages - 2, totalPages - 1);
+  } else {
+    tokens.push('ellipsis-start');
+    for (let p = windowStart; p <= windowEnd; p += 1) {
+      tokens.push(p);
+    }
+    tokens.push('ellipsis-end');
+  }
+
+  tokens.push(totalPages);
+  return tokens;
 }
 
 const STATUS_LABELS: Record<StudentStatus, string> = {
@@ -73,6 +114,11 @@ const STATUS_STYLE_MAP: Record<StudentStatus, string> = {
 
 export function StudentsView({
   students,
+  total,
+  page,
+  pageSize,
+  totalPages,
+  summary,
   grades,
   academicYears,
   selectedYearId,
@@ -88,10 +134,13 @@ export function StudentsView({
   onFilterSectionChange,
   onFilterStatusChange,
   onSortChange,
+  onPageChange,
+  onPageSizeChange,
   onRefresh,
   onNotify,
 }: StudentsViewProps) {
   const { count, dateDMY, plain } = useNumberDisplay();
+  const tableCardRef = useRef<HTMLDivElement | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'create' | 'edit'>('create');
   const [selectedStudent, setSelectedStudent] = useState<StudentRecord | null>(null);
@@ -112,22 +161,24 @@ export function StudentsView({
     [grades]
   );
 
-  const summary = useMemo(() => {
-    let withRegistry = 0;
-    let activeCount = 0;
-    const gradeSet = new Set<number>();
-    for (const st of students) {
-      if (st.registry_number && st.registry_number.trim()) withRegistry += 1;
-      if (st.status === 'active') activeCount += 1;
-      if (st.grade_id) gradeSet.add(st.grade_id);
+  const pageTokens = useMemo(
+    () => buildPageNumbers(page, totalPages),
+    [page, totalPages]
+  );
+
+  const rangeStart = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const rangeEnd = total === 0 ? 0 : Math.min(total, (page - 1) * pageSize + students.length);
+
+  function handlePageSelect(nextPage: number) {
+    if (nextPage === page || nextPage < 1 || nextPage > totalPages) return;
+    onPageChange(nextPage);
+    if (tableCardRef.current) {
+      const rect = tableCardRef.current.getBoundingClientRect();
+      if (rect.top < 0) {
+        tableCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     }
-    return {
-      displayed: students.length,
-      activeCount,
-      withRegistry,
-      representedGrades: gradeSet.size,
-    };
-  }, [students]);
+  }
 
   const hasActiveFilter =
     Boolean(search.trim()) ||
@@ -243,10 +294,10 @@ export function StudentsView({
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 shadow-sm flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-              الطلبة المعروضون
+              {hasActiveFilter ? 'النتائج المطابقة' : 'إجمالي الطلبة'}
             </p>
             <p className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1 tabular-nums font-display">
-              {count(summary.displayed)}
+              {count(summary.total)}
             </p>
           </div>
           <span className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -383,7 +434,10 @@ export function StudentsView({
       </div>
 
       {/* Students Data Table */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
+      <div
+        ref={tableCardRef}
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden"
+      >
         {loading && students.length === 0 ? (
           <div className="p-6 sm:p-8 space-y-3">
             {[1, 2, 3, 4, 5].map((i) => (
@@ -493,7 +547,12 @@ export function StudentsView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              <tbody
+                aria-busy={loading}
+                className={`divide-y divide-slate-200 dark:divide-slate-800 transition-opacity duration-150 ${
+                  loading ? 'opacity-60' : ''
+                }`}
+              >
                 {students.map((st) => (
                   <tr
                     key={st.id}
@@ -506,6 +565,7 @@ export function StudentsView({
                             <img
                               src={st.photo_data}
                               alt={st.full_name}
+                              loading="lazy"
                               className="w-full h-full object-cover"
                               referrerPolicy="no-referrer"
                             />
@@ -598,6 +658,131 @@ export function StudentsView({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {/* Pagination Bar */}
+        {total > 0 && (
+          <div className="px-4 sm:px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between sm:justify-start gap-x-4 gap-y-2 text-xs">
+              <label className="inline-flex items-center gap-2 whitespace-nowrap">
+                <span className="text-slate-500 dark:text-slate-400">عرض</span>
+                <select
+                  aria-label="عدد الطلاب في الصفحة"
+                  value={pageSize}
+                  onChange={(e) => onPageSizeChange(Number(e.target.value) as StudentPageSize)}
+                  className="px-2.5 py-1 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-600 tabular-nums min-h-[34px]"
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {count(size)}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-slate-500 dark:text-slate-400">في الصفحة</span>
+              </label>
+
+              <p className="text-slate-500 dark:text-slate-400 tabular-nums">
+                عرض{' '}
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  {count(rangeStart)}–{count(rangeEnd)}
+                </span>{' '}
+                ({count(students.length)} في الصفحة) من أصل{' '}
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  {count(total)}
+                </span>{' '}
+                طالب
+                <span className="mx-1.5 text-slate-300 dark:text-slate-600" aria-hidden="true">
+                  ·
+                </span>
+                الصفحة{' '}
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  {count(page)}
+                </span>{' '}
+                من{' '}
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  {count(totalPages)}
+                </span>
+              </p>
+            </div>
+
+            <nav
+              aria-label="التنقل بين صفحات الطلاب"
+              className="flex flex-wrap items-center justify-center lg:justify-end gap-1"
+            >
+              <button
+                type="button"
+                onClick={() => handlePageSelect(1)}
+                disabled={page <= 1}
+                aria-label="الصفحة الأولى"
+                title="الصفحة الأولى"
+                className="inline-flex items-center justify-center min-w-[34px] h-[34px] sm:min-w-[36px] sm:h-[36px] px-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white dark:disabled:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40"
+              >
+                <ChevronsRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handlePageSelect(page - 1)}
+                disabled={page <= 1}
+                aria-label="الصفحة السابقة"
+                title="الصفحة السابقة"
+                className="inline-flex items-center justify-center gap-1 min-w-[34px] h-[34px] sm:min-w-[36px] sm:h-[36px] px-2 sm:px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white dark:disabled:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40"
+              >
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                <span className="hidden sm:inline">السابقة</span>
+              </button>
+
+              {pageTokens.map((token) =>
+                typeof token === 'number' ? (
+                  <button
+                    key={token}
+                    type="button"
+                    onClick={() => handlePageSelect(token)}
+                    aria-label={`الصفحة ${token}`}
+                    aria-current={token === page ? 'page' : undefined}
+                    className={`inline-flex items-center justify-center min-w-[34px] h-[34px] sm:min-w-[36px] sm:h-[36px] px-2 rounded-xl border text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40 ${
+                      token === page
+                        ? 'bg-emerald-600 border-emerald-600 text-white font-bold shadow-xs'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {count(token)}
+                  </button>
+                ) : (
+                  <span
+                    key={token}
+                    aria-hidden="true"
+                    className="inline-flex items-center justify-center w-6 h-[34px] text-xs font-semibold text-slate-400 dark:text-slate-500 select-none"
+                  >
+                    …
+                  </span>
+                )
+              )}
+
+              <button
+                type="button"
+                onClick={() => handlePageSelect(page + 1)}
+                disabled={page >= totalPages}
+                aria-label="الصفحة التالية"
+                title="الصفحة التالية"
+                className="inline-flex items-center justify-center gap-1 min-w-[34px] h-[34px] sm:min-w-[36px] sm:h-[36px] px-2 sm:px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white dark:disabled:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40"
+              >
+                <span className="hidden sm:inline">التالية</span>
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handlePageSelect(totalPages)}
+                disabled={page >= totalPages}
+                aria-label="الصفحة الأخيرة"
+                title="الصفحة الأخيرة"
+                className="inline-flex items-center justify-center min-w-[34px] h-[34px] sm:min-w-[36px] sm:h-[36px] px-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white dark:disabled:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/40"
+              >
+                <ChevronsLeft className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </nav>
           </div>
         )}
       </div>

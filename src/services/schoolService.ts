@@ -28,6 +28,7 @@ import type {
   MonthlyRegisterData,
   MonthlyRegisterQuery,
   NumberDisplayMode,
+  PaginatedStudentsResponse,
   RestoreBackupResult,
   SaveHolidayResult,
   SaveMonthlyNoteInput,
@@ -39,6 +40,7 @@ import type {
   StudentAbsenceDetailResponse,
   StudentEnrollmentHistoryItem,
   StudentListQuery,
+  StudentPaginatedQuery,
   StudentRecord,
   TransferStudentInput,
   UpdateAbsenceThresholdsInput,
@@ -378,6 +380,28 @@ export const schoolService = {
 
     const qs = params.toString();
     return httpJson<StudentRecord[]>(`/api/students${qs ? `?${qs}` : ''}`);
+  },
+
+  async listStudentsPaginated(
+    query: StudentPaginatedQuery = {}
+  ): Promise<PaginatedStudentsResponse> {
+    if (isElectronMode()) {
+      return ipcCall<PaginatedStudentsResponse>('students:list-paginated', query);
+    }
+
+    const params = new URLSearchParams();
+    if (query.search) params.set('search', query.search);
+    if (query.grade_id) params.set('grade_id', String(query.grade_id));
+    if (query.section_id) params.set('section_id', String(query.section_id));
+    if (query.academic_year_id) params.set('academic_year_id', String(query.academic_year_id));
+    if (query.status) params.set('status', query.status);
+    if (query.sort_by) params.set('sort_by', query.sort_by);
+    if (query.sort_dir) params.set('sort_dir', query.sort_dir);
+    if (query.page) params.set('page', String(query.page));
+    if (query.page_size) params.set('page_size', String(query.page_size));
+
+    const qs = params.toString();
+    return httpJson<PaginatedStudentsResponse>(`/api/students/paginated${qs ? `?${qs}` : ''}`);
   },
 
   async createStudent(input: CreateStudentInput): Promise<StudentRecord> {

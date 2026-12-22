@@ -104,6 +104,7 @@ import {
   getStudentById,
   getStudentEnrollmentHistory,
   listStudents,
+  listStudentsPaginated,
   transferStudent,
   updateStudent,
 } from '../server/services/studentService';
@@ -279,6 +280,12 @@ function registerIpcHandlers() {
   ipcMain.handle(
     'students:list',
     wrap((query: Parameters<typeof listStudents>[1]) => listStudents(getDb(), query))
+  );
+  ipcMain.handle(
+    'students:list-paginated',
+    wrap((query: Parameters<typeof listStudentsPaginated>[1]) =>
+      listStudentsPaginated(getDb(), query)
+    )
   );
   ipcMain.handle(
     'students:get',

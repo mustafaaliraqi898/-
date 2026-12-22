@@ -100,6 +100,7 @@ import {
   getStudentById,
   getStudentEnrollmentHistory,
   listStudents,
+  listStudentsPaginated,
   transferStudent,
   updateStudent,
 } from '../services/studentService';
@@ -370,6 +371,43 @@ export function createApiRouter(dbProvider: () => SqliteDb = getDb) {
       sort_dir: sortDir,
     });
     res.json(students);
+  });
+
+  router.get('/students/paginated', (req, res) => {
+    const db = dbProvider();
+    const sortBy = req.query.sort_by as
+      | 'full_name'
+      | 'registry_number'
+      | 'grade_name'
+      | 'enrollment_date'
+      | 'created_at'
+      | undefined;
+    const sortDir = req.query.sort_dir === 'desc' ? 'desc' : 'asc';
+    const status = req.query.status as
+      | 'active'
+      | 'transferred_out'
+      | 'graduated'
+      | 'archived'
+      | 'all'
+      | undefined;
+    const rawPageSize = parseOptionalInt(req.query.page_size);
+    const pageSize =
+      rawPageSize === 10 || rawPageSize === 25 || rawPageSize === 50 || rawPageSize === 100
+        ? rawPageSize
+        : undefined;
+
+    const result = listStudentsPaginated(db, {
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      grade_id: parseOptionalInt(req.query.grade_id) ?? null,
+      section_id: parseOptionalInt(req.query.section_id) ?? null,
+      academic_year_id: parseOptionalInt(req.query.academic_year_id) ?? null,
+      status: status ?? 'active',
+      sort_by: sortBy,
+      sort_dir: sortDir,
+      page: parseOptionalInt(req.query.page),
+      page_size: pageSize,
+    });
+    res.json(result);
   });
 
   router.get('/students/:id', (req, res) => {

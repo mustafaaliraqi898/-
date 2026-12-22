@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AbsencesView } from './components/absences/AbsencesView';
 import { AuditLogView } from './components/audit/AuditLogView';
+import { ConfirmDialog } from './components/common/ConfirmDialog';
 import { ToastContainer, type ToastItem, type ToastType } from './components/common/Toast';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { GradesView } from './components/grades/GradesView';
@@ -23,6 +24,8 @@ import type {
   GradeWithSections,
   NavSectionId,
   SchoolSettings,
+  StudentListSummary,
+  StudentPageSize,
   StudentRecord,
   StudentStatus,
 } from './types/school';
@@ -33,6 +36,7 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<NavSectionId>('dashboard');
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [logoutDialogOpen, setLogoutDialogOpen] = useState(false);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -61,8 +65,9 @@ export default function App() {
   const [loadingCore, setLoadingCore] = useState(true);
   const [loadingStudents, setLoadingStudents] = useState(false);
 
-  // Student filters & sorting
+  // Student filters, sorting & pagination
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterGradeId, setFilterGradeId] = useState<number | null>(null);
   const [filterSectionId, setFilterSectionId] = useState<number | null>(null);
   const [filterStatus, setFilterStatus] = useState<StudentStatus | 'all'>('active');
@@ -70,6 +75,18 @@ export default function App() {
     'full_name' | 'registry_number' | 'grade_name' | 'enrollment_date'
   >('full_name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [studentPage, setStudentPage] = useState(1);
+  const [studentPageSize, setStudentPageSize] = useState<StudentPageSize>(25);
+  const [studentsTotal, setStudentsTotal] = useState(0);
+  const [studentsTotalPages, setStudentsTotalPages] = useState(1);
+  const [studentsSummary, setStudentsSummary] = useState<StudentListSummary>({
+    total: 0,
+    activeCount: 0,
+    withRegistry: 0,
+    representedGrades: 0,
+  });
+  const studentsReqIdRef = useRef(0);
+  const skipNextStudentPageFetchRef = useRef(false);
 
   // Dashboard filters
   const [dashboardGradeId, setDashboardGradeId] = useState<number | null>(null);
@@ -134,26 +151,65 @@ export default function App() {
     [dashboardGradeId, dashboardStageId, notify]
   );
 
+  useEffect(() => {
+    if (search === debouncedSearch) return;
+    if (search === '') {
+      setDebouncedSearch('');
+      setStudentPage(1);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      setStudentPage(1);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [search, debouncedSearch]);
+
   const loadStudents = useCallback(async () => {
     if (!selectedYearId) return;
+    const reqId = ++studentsReqIdRef.current;
     setLoadingStudents(true);
     try {
-      const list = await schoolService.listStudents({
+      const result = await schoolService.listStudentsPaginated({
         academic_year_id: selectedYearId,
-        search: search || undefined,
+        search: debouncedSearch || undefined,
         grade_id: filterGradeId,
         section_id: filterSectionId,
         status: filterStatus,
         sort_by: sortBy,
         sort_dir: sortDir,
+        page: studentPage,
+        page_size: studentPageSize,
       });
-      setStudents(list);
+      if (reqId !== studentsReqIdRef.current) return;
+      setStudents(result.items);
+      setStudentsTotal(result.total);
+      setStudentsTotalPages(result.total_pages);
+      setStudentsSummary(result.summary);
+      if (result.page !== studentPage) {
+        skipNextStudentPageFetchRef.current = true;
+        setStudentPage(result.page);
+      }
     } catch (err) {
+      if (reqId !== studentsReqIdRef.current) return;
       notify('error', err instanceof Error ? err.message : 'تعذر تحميل قائمة الطلاب.');
     } finally {
-      setLoadingStudents(false);
+      if (reqId === studentsReqIdRef.current) {
+        setLoadingStudents(false);
+      }
     }
-  }, [selectedYearId, search, filterGradeId, filterSectionId, filterStatus, sortBy, sortDir, notify]);
+  }, [
+    selectedYearId,
+    debouncedSearch,
+    filterGradeId,
+    filterSectionId,
+    filterStatus,
+    sortBy,
+    sortDir,
+    studentPage,
+    studentPageSize,
+    notify,
+  ]);
 
   useEffect(() => {
     void loadCoreMetadata();
@@ -166,41 +222,104 @@ export default function App() {
   }, [selectedYearId, loadYearScopedData]);
 
   useEffect(() => {
-    if (selectedYearId) {
-      void loadStudents();
+    if (!selectedYearId || activeSection !== 'students') return;
+    if (skipNextStudentPageFetchRef.current) {
+      skipNextStudentPageFetchRef.current = false;
+      return;
     }
-  }, [selectedYearId, loadStudents]);
+    void loadStudents();
+  }, [selectedYearId, activeSection, loadStudents]);
 
   const refreshAll = useCallback(async () => {
     await loadCoreMetadata();
     if (selectedYearId) {
-      await Promise.all([loadYearScopedData(selectedYearId), loadStudents()]);
+      const tasks: Array<Promise<unknown>> = [loadYearScopedData(selectedYearId)];
+      if (activeSection === 'students') {
+        tasks.push(loadStudents());
+      }
+      await Promise.all(tasks);
     }
-  }, [loadCoreMetadata, loadYearScopedData, loadStudents, selectedYearId]);
+  }, [loadCoreMetadata, loadYearScopedData, loadStudents, selectedYearId, activeSection]);
 
-  function handleSortChange(
-    col: 'full_name' | 'registry_number' | 'grade_name' | 'enrollment_date'
-  ) {
-    if (sortBy === col) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortBy(col);
-      setSortDir('asc');
+  const handleFilterGradeChange = useCallback((gradeId: number | null) => {
+    setFilterGradeId(gradeId);
+    setStudentPage(1);
+  }, []);
+
+  const handleFilterSectionChange = useCallback((sectionId: number | null) => {
+    setFilterSectionId(sectionId);
+    setStudentPage(1);
+  }, []);
+
+  const handleFilterStatusChange = useCallback((status: StudentStatus | 'all') => {
+    setFilterStatus(status);
+    setStudentPage(1);
+  }, []);
+
+  const handleStudentPageSizeChange = useCallback((nextSize: StudentPageSize) => {
+    setStudentPageSize(nextSize);
+    setStudentPage(1);
+  }, []);
+
+  const handleSortChange = useCallback(
+    (col: 'full_name' | 'registry_number' | 'grade_name' | 'enrollment_date') => {
+      if (sortBy === col) {
+        setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+      } else {
+        setSortBy(col);
+        setSortDir('asc');
+      }
+      setStudentPage(1);
+    },
+    [sortBy]
+  );
+
+  const handleCloseMobile = useCallback(() => {
+    setMobileMenuOpen(false);
+  }, []);
+
+  const handleRequestLogout = useCallback(() => {
+    setLogoutDialogOpen(true);
+  }, []);
+
+  const handleConfirmLogout = useCallback(() => {
+    setLogoutDialogOpen(false);
+    if (schoolService.isElectron()) {
+      window.close();
+      return;
     }
-  }
+    try {
+      window.sessionStorage.clear();
+    } catch {
+      // ignore storage errors
+    }
+    setSearch('');
+    setDebouncedSearch('');
+    setFilterGradeId(null);
+    setFilterSectionId(null);
+    setFilterStatus('all');
+    setStudentPage(1);
+    setDashboardGradeId(null);
+    setDashboardStageId(null);
+    setActiveSection('dashboard');
+    notify('info', 'تمت إعادة ضبط الجلسة والعودة إلى الصفحة الرئيسية. لا يتطلب النظام حالياً تسجيل دخول بحساب.');
+  }, [notify]);
+
+  const isElectronApp = schoolService.isElectron();
 
   return (
     <NumberDisplayProvider mode={settings?.number_display_mode ?? 'english'}>
-      <div className="no-print min-h-dvh flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      <Sidebar
-        activeSection={activeSection}
-        onSelectSection={setActiveSection}
-        schoolName={settings?.school_name ?? 'المدرسة النموذجية'}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-      />
+      <div className="no-print min-h-dvh md:h-dvh md:overflow-hidden flex bg-[#F3F5F4] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+        <Sidebar
+          activeSection={activeSection}
+          onSelectSection={setActiveSection}
+          schoolName={settings?.school_name ?? 'المدرسة النموذجية'}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={handleCloseMobile}
+          onRequestLogout={handleRequestLogout}
+        />
 
-      <div className="flex-1 flex flex-col min-w-0">
+        <div className="flex-1 flex flex-col min-w-0 md:overflow-hidden">
         <Header
           activeSection={activeSection}
           schoolName={settings?.school_name ?? 'المدرسة النموذجية'}
@@ -210,6 +329,7 @@ export default function App() {
             setSelectedYearId(yearId);
             setFilterGradeId(null);
             setFilterSectionId(null);
+            setStudentPage(1);
             setDashboardGradeId(null);
             setDashboardStageId(null);
           }}
@@ -219,7 +339,8 @@ export default function App() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
 
-        <main className="flex-1 min-w-0 p-3.5 sm:p-5 lg:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 min-w-0 md:overflow-y-auto p-3.5 sm:p-5 lg:p-6">
+          <div className="max-w-[1440px] w-full mx-auto">
           {activeSection === 'dashboard' && (
             <DashboardView
               stats={dashboardStats}
@@ -247,6 +368,11 @@ export default function App() {
           {activeSection === 'students' && (
             <StudentsView
               students={students}
+              total={studentsTotal}
+              page={studentPage}
+              pageSize={studentPageSize}
+              totalPages={studentsTotalPages}
+              summary={studentsSummary}
               grades={grades}
               academicYears={academicYears}
               selectedYearId={selectedYearId}
@@ -258,10 +384,12 @@ export default function App() {
               sortBy={sortBy}
               sortDir={sortDir}
               onSearchChange={setSearch}
-              onFilterGradeChange={setFilterGradeId}
-              onFilterSectionChange={setFilterSectionId}
-              onFilterStatusChange={setFilterStatus}
+              onFilterGradeChange={handleFilterGradeChange}
+              onFilterSectionChange={handleFilterSectionChange}
+              onFilterStatusChange={handleFilterStatusChange}
               onSortChange={handleSortChange}
+              onPageChange={setStudentPage}
+              onPageSizeChange={handleStudentPageSizeChange}
               onRefresh={refreshAll}
               onNotify={notify}
             />
@@ -276,6 +404,7 @@ export default function App() {
                 setSelectedYearId(yearId);
                 setFilterGradeId(null);
                 setFilterSectionId(null);
+                setStudentPage(1);
               }}
               onRefreshGlobalStats={async () => {
                 if (selectedYearId) {
@@ -295,6 +424,7 @@ export default function App() {
                 setSelectedYearId(yearId);
                 setFilterGradeId(null);
                 setFilterSectionId(null);
+                setStudentPage(1);
               }}
               onNotify={notify}
             />
@@ -310,6 +440,7 @@ export default function App() {
                 setSelectedYearId(yearId);
                 setFilterGradeId(null);
                 setFilterSectionId(null);
+                setStudentPage(1);
               }}
               onRefreshCore={refreshAll}
               onOpenLegalSettings={() => {
@@ -333,8 +464,24 @@ export default function App() {
               onNotify={notify}
             />
           )}
+          </div>
         </main>
       </div>
+
+      <ConfirmDialog
+        open={logoutDialogOpen}
+        title={isElectronApp ? 'تسجيل الخروج وإغلاق البرنامج' : 'تسجيل الخروج من الجلسة'}
+        message={
+          isElectronApp
+            ? 'هل تريد إغلاق نظام إدارة الغيابات المدرسية؟ سيتم إنشاء نسخة احتياطية تلقائية قبل الإغلاق إذا كانت مفعّلة في الإعدادات.'
+            : 'لا يتطلب النظام حالياً تسجيل دخول بحساب مستخدم. هل تريد إنهاء الجلسة الحالية وإعادة ضبط الفلاتر والعودة إلى الصفحة الرئيسية؟'
+        }
+        confirmLabel={isElectronApp ? 'خروج وإغلاق' : 'تأكيد الخروج'}
+        cancelLabel="إلغاء"
+        danger
+        onConfirm={handleConfirmLogout}
+        onCancel={() => setLogoutDialogOpen(false)}
+      />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </div>
